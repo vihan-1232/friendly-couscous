@@ -6,6 +6,7 @@ from flask import Flask, session, request, redirect, url_for, render_template_st
 BASE = os.environ["MUNIX_DOMAIN"].strip().rstrip("/")
 if not BASE.startswith("http"):
     BASE = "https://" + BASE
+BASE = BASE.removesuffix("/api/v1")
 API_KEY = os.environ["MUNIX_API_KEY"]
 # The docs don't list the "paid" status name, so it is configurable (exact match, any case)
 PAID = {s.strip().lower() for s in os.getenv("MUNIX_PAID_STATUSES", "paid,success,approved,verified,completed").split(",")}
@@ -21,12 +22,21 @@ class ApiError(Exception):
     pass
 
 def api(method, path, body=None):
+    url = f"{BASE}/api/v1/payment/{path}"
     try:
-        r = requests.request(method, f"{BASE}/api/v1/payment/{path}", json=body,
-                             headers={"X-API-Key": API_KEY}, timeout=20)
+        r = requests.request(method, url, json=body, headers={"X-API-Key": API_KEY},
+                             timeout=20, allow_redirects=False)
+    except requests.RequestException as e:
+        app.logger.error("%s %s failed: %r", method, url, e)
+        raise ApiError(f"Could not connect to {url} ({type(e).__name__}).")
+    try:
         data = r.json()
-    except (requests.RequestException, ValueError):
-        raise ApiError("Could not reach the payment server. Try again.")
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError:
+        app.logger.error("%s %s -> %s %s %r", method, url, r.status_code,
+                         r.headers.get("Location"), r.text[:500])
+        raise ApiError(f"{url} returned HTTP {r.status_code} without valid JSON. See the server log.")
     app.logger.info("%s %s -> %s %s", method, path, r.status_code, data)
     if not r.ok:
         msg = data.get("error") or data.get("message") or data.get("detail")
